@@ -1,0 +1,124 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Magic Cut Local</title>
+  <link rel="stylesheet" href="editor.css">
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Magic Cut Local</h1>
+      <p>Classic green/red interactive cutout. Local, no AI model, no upload.</p>
+    </div>
+    <div class="headerActions">
+      <button id="zoomOut" class="secondary" title="Zoom out (-)">−</button>
+      <button id="zoomReset" class="secondary" title="Reset view (0)">100%</button>
+      <button id="zoomIn" class="secondary" title="Zoom in (+)">+</button>
+      <label class="upload">Upload image<input id="file" type="file" accept="image/*"></label>
+    </div>
+  </header>
+
+  <main>
+    <aside>
+      <section class="card">
+        <h2>1. Mark hints</h2>
+        <div class="row four">
+          <button id="fg" class="active keep" title="Shortcut: 1">Green keep</button>
+          <button id="bg" class="remove" title="Shortcut: 2">Red remove</button>
+          <button id="eraser" class="secondary" title="Shortcut: E">Eraser</button>
+          <button id="panTool" class="secondary" title="Shortcut: H, or hold Space/Alt/Ctrl while dragging">Hand pan</button>
+        </div>
+        <label>Brush size <span id="brushValue">22</span>px</label>
+        <input id="brush" type="range" min="2" max="120" value="22">
+        <p class="hint">Paint green inside the object and red outside it. Use eraser to remove wrong hint strokes.</p>
+      </section>
+
+      <section class="card">
+        <h2>2. Segment</h2>
+        <button id="segment" title="Shortcut: Enter">Preview segmentation</button>
+        <div class="row two wrap">
+          <button id="undo" class="secondary" title="Ctrl/Cmd+Z">Undo mark</button>
+          <button id="redo" class="secondary" title="Ctrl/Cmd+Y or Ctrl/Cmd+Shift+Z">Redo mark</button>
+          <button id="clear" class="secondary">Clear marks</button>
+        </div>
+        <label class="check"><input id="showMask" type="checkbox" checked> Show mask overlay</label>
+        <label class="check"><input id="edgeSmooth" type="checkbox" checked> Smooth edges</label>
+        <label class="check"><input id="strictObject" type="checkbox"> Strict object mode</label>
+        <p class="hint">For object-only cutouts, mark green on every color you want to keep and mark red on unwanted nearby colors, like an icon background circle.</p>
+        <p id="status">Load an image to begin.</p>
+      </section>
+
+      <section class="card">
+        <h2>3. Preview + layers</h2>
+        <div id="currentPreview" class="previewBox muted">No segmentation preview yet.</div>
+        <button id="openPreview" class="secondary wide" disabled title="Shortcut: P">Open large preview</button>
+        <div class="row two">
+          <button id="saveLayer" disabled title="Shortcut: S">Save as layer</button>
+          <button id="download" disabled title="Shortcut: D">Download current</button>
+        </div>
+        <button id="copy" disabled>Copy current PNG</button>
+        
+        <div class="edgeControls">
+          <label>Edge cleanup / tighten <span id="edgeTightenValue">1</span>px</label>
+          <input id="edgeTighten" type="range" min="0" max="5" value="1">
+          <label>Shape smoothing <span id="shapeSmoothValue">2</span></label>
+          <input id="shapeSmooth" type="range" min="0" max="5" value="2">
+          <label class="check"><input id="fringeCleanup" type="checkbox" checked> Remove light/background fringe on export</label>
+          <p class="hint">Edge cleanup removes halos. Shape smoothing regularizes jagged, uneven edge pixels so you do not need to hand-clean tiny bumps.</p>
+        </div>
+        <label>Export scale</label>
+        <select id="exportScale">
+          <option value="1">1× original/export size</option>
+          <option value="2">2× upscaled PNG</option>
+          <option value="3">3× upscaled PNG</option>
+          <option value="4">4× upscaled PNG</option>
+        </select>
+        <p class="hint">Exports are cropped to the cleaned object. 2×–4× increases PNG pixel dimensions using browser smoothing; it is not AI super-resolution.</p>
+      </section>
+
+      <section class="card">
+        <h2>Saved layers</h2>
+        <div class="row two">
+          <button id="downloadAll" class="secondary" disabled>Download all layers</button>
+          <button id="clearLayers" class="secondary" disabled>Clear layers</button>
+        </div>
+        <div id="layers" class="layers empty">No layers yet. Segment an object, then save it as a layer.</div>
+      </section>
+
+      <section class="card shortcuts">
+        <h2>Shortcuts</h2>
+        <p><b>1</b> green, <b>2</b> red, <b>E</b> eraser, <b>H</b> hand, <b>O</b> strict object mode, <b>[</b>/<b>]</b> brush, <b>Enter</b> preview, <b>P</b> large preview, <b>S</b> save layer, <b>D</b> download, <b>Ctrl/Cmd+Z</b> undo, <b>Ctrl/Cmd+Y</b> redo. Edge cleanup removes halos, and shape smoothing evens out jagged edges.</p>
+        <p><b>Mouse wheel</b> zooms toward cursor. <b>Right-click drag</b>, <b>middle mouse</b>, <b>Hand tool</b>, or hold <b>Space/Alt/Ctrl + drag</b> to pan. <b>Arrows</b> pan, <b>+</b>/<b>−</b> zoom, <b>0</b> reset.</p>
+      </section>
+    </aside>
+
+    <section id="stageWrap" class="stageWrap">
+      <div id="drop" class="drop">
+        <strong>Drop an image here</strong>
+        <span>or right-click a web image → Open in Magic Cut Local</span>
+      </div>
+      <div id="stage" class="stage hidden">
+        <canvas id="imageCanvas"></canvas>
+        <canvas id="overlayCanvas"></canvas>
+      </div>
+    </section>
+  </main>
+
+  <div id="previewModal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Large preview">
+    <div class="modalPanel">
+      <div class="modalHeader">
+        <div><strong id="previewTitle">Large preview</strong><small>Drag/right-click drag to pan, mouse wheel to zoom, 0 to reset, Esc to close.</small></div>
+        <div class="modalActions">
+          <button id="previewDownload" class="secondary">Download PNG</button>
+          <button id="closePreview" class="secondary">Close</button>
+        </div>
+      </div>
+      <div id="largePreview" class="largePreview"></div>
+    </div>
+  </div>
+
+  <script src="editor.js"></script>
+</body>
+</html>
