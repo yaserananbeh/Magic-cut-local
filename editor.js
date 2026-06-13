@@ -44,6 +44,39 @@ const edgeTightenValue = document.getElementById('edgeTightenValue');
 const fringeCleanupEl = document.getElementById('fringeCleanup');
 const shapeSmoothEl = document.getElementById('shapeSmooth');
 const shapeSmoothValue = document.getElementById('shapeSmoothValue');
+const exportModal = document.getElementById('exportModal');
+const exportPreview = document.getElementById('exportPreview');
+const exportTitle = document.getElementById('exportTitle');
+const exportEdgeTightenEl = document.getElementById('exportEdgeTighten');
+const exportEdgeTightenValue = document.getElementById('exportEdgeTightenValue');
+const exportShapeSmoothEl = document.getElementById('exportShapeSmooth');
+const exportShapeSmoothValue = document.getElementById('exportShapeSmoothValue');
+const exportFringeCleanupEl = document.getElementById('exportFringeCleanup');
+const exportSkipNextEl = document.getElementById('exportSkipNext');
+const exportConfirmBtn = document.getElementById('exportConfirm');
+const exportCancelBtn = document.getElementById('exportCancel');
+const exportCancelTopBtn = document.getElementById('exportCancelTop');
+const exportPreviewCanvas = document.getElementById('exportPreviewCanvas');
+const exportPreviewPlaceholder = document.getElementById('exportPreviewPlaceholder');
+const exportBrushSection = document.getElementById('exportBrushSection');
+const exportBrushSmoothBtn = document.getElementById('exportBrushSmooth');
+const exportBrushShrinkBtn = document.getElementById('exportBrushShrink');
+const exportBrushExpandBtn = document.getElementById('exportBrushExpand');
+const exportBrushEraseBtn = document.getElementById('exportBrushErase');
+const exportBrushSizeEl = document.getElementById('exportBrushSize');
+const exportBrushSizeValue = document.getElementById('exportBrushSizeValue');
+const exportBrushStrengthEl = document.getElementById('exportBrushStrength');
+const exportBrushStrengthValue = document.getElementById('exportBrushStrengthValue');
+const exportResetBrushBtn = document.getElementById('exportResetBrush');
+const exportZoomInBtn = document.getElementById('exportZoomIn');
+const exportZoomOutBtn = document.getElementById('exportZoomOut');
+const exportZoomResetBtn = document.getElementById('exportZoomReset');
+const exportUndoBtn = document.getElementById('exportUndo');
+const exportRedoBtn = document.getElementById('exportRedo');
+const stageBrushRing = document.getElementById('stageBrushRing');
+const exportBrushRing = document.getElementById('exportBrushRing');
+const EXPORT_SKIP_KEY = 'magicCutSkipExportModal';
+const EXPORT_UNDO_MAX = 40;
 
 let mode = 'fg';
 let drawing = false;
@@ -78,6 +111,29 @@ let lastFgSeed = null;
 let lastBgSeed = null;
 let lastFgCenters = null;
 let lastBgCenters = null;
+let exportModalMask = null;
+let exportFilenamePrefix = 'magic-cut-current';
+let exportBatchLayers = null;
+let exportIntent = 'download';
+let exportSourceMask = null;
+let exportWorkMask = null;
+let exportBaseFloatMask = null;
+let exportPreviewBox = null;
+let exportBrushMode = 'smooth';
+let exportBrushDrawing = false;
+let exportLastBrushPoint = null;
+let exportBrushEdited = false;
+let exportZoom = 1;
+let exportPanX = 0;
+let exportPanY = 0;
+let exportPanning = false;
+let exportPanStart = null;
+let exportLastPointerClient = null;
+let exportUndoStack = [];
+let exportRedoStack = [];
+let exportBrushStartPoint = null;
+let marksLayerCanvas = null;
+let marksLayerCtx = null;
 
 init();
 
@@ -86,16 +142,19 @@ function init() {
   bgBtn.onclick = () => setMode('bg');
   eraserBtn.onclick = () => setMode('eraser');
   panToolBtn.onclick = () => setMode('pan');
-  brush.oninput = () => brushValue.textContent = brush.value;
+  brush.oninput = () => {
+    brushValue.textContent = brush.value;
+    refreshStageBrushRing();
+  };
   fileInput.onchange = () => fileInput.files[0] && loadFile(fileInput.files[0]);
   segmentBtn.onclick = segment;
   undoBtn.onclick = undo;
   redoBtn.onclick = redo;
   clearBtn.onclick = clearMarks;
-  downloadBtn.onclick = () => downloadCanvas(makeCutoutCanvas(mask), uniqueFilename('magic-cut-current'));
-  copyBtn.onclick = copyPng;
+  downloadBtn.onclick = () => requestExport(mask, 'magic-cut-current', null, 'download');
+  copyBtn.onclick = () => requestExport(mask, 'magic-cut-current', null, 'copy');
   saveLayerBtn.onclick = saveCurrentLayer;
-  downloadAllBtn.onclick = downloadAllLayers;
+  downloadAllBtn.onclick = () => requestExport(null, 'magic-cut-layer', layers.slice(), 'download');
   clearLayersBtn.onclick = clearLayers;
   showMask.onchange = renderOverlay;
   exportScaleEl.onchange = updateCurrentPreview;
@@ -112,11 +171,41 @@ function init() {
   largePreview.addEventListener('pointerdown', modalPointerDown);
   window.addEventListener('pointermove', modalPointerMove);
   window.addEventListener('pointerup', modalPointerUp);
+  window.addEventListener('pointermove', exportPointerMove);
+  window.addEventListener('pointerup', exportPointerUp);
   largePreview.addEventListener('contextmenu', e => e.preventDefault());
-  previewDownloadBtn.onclick = () => downloadCanvas(makeCutoutCanvas(previewModalMask || mask), uniqueFilename('magic-cut-preview'));
+  previewDownloadBtn.onclick = () => requestExport(previewModalMask || mask, 'magic-cut-preview', null, 'download');
+
+  exportEdgeTightenEl.oninput = () => { exportEdgeTightenValue.textContent = exportEdgeTightenEl.value; rebuildExportWorkMask(); renderExportPreviewInteractive(); };
+  exportShapeSmoothEl.oninput = () => { exportShapeSmoothValue.textContent = exportShapeSmoothEl.value; rebuildExportWorkMask(); renderExportPreviewInteractive(); };
+  exportFringeCleanupEl.onchange = () => { rebuildExportWorkMask(); renderExportPreviewInteractive(); };
+  exportConfirmBtn.onclick = confirmExport;
+  exportCancelBtn.onclick = closeExportModal;
+  exportCancelTopBtn.onclick = closeExportModal;
+  exportModal.addEventListener('click', e => { if (e.target === exportModal) closeExportModal(); });
+  exportBrushSmoothBtn.onclick = () => setExportBrushMode('smooth');
+  exportBrushShrinkBtn.onclick = () => setExportBrushMode('shrink');
+  exportBrushExpandBtn.onclick = () => setExportBrushMode('expand');
+  exportBrushEraseBtn.onclick = () => setExportBrushMode('erase');
+  exportBrushSizeEl.oninput = () => {
+    exportBrushSizeValue.textContent = exportBrushSizeEl.value;
+    refreshExportBrushRing();
+  };
+  exportBrushStrengthEl.oninput = () => { exportBrushStrengthValue.textContent = exportBrushStrengthEl.value; };
+  exportResetBrushBtn.onclick = () => { rebuildExportWorkMask(); renderExportPreviewInteractive(); };
+  exportUndoBtn.onclick = exportUndoBrush;
+  exportRedoBtn.onclick = exportRedoBrush;
+  exportZoomInBtn.onclick = () => exportZoomBy(1.18);
+  exportZoomOutBtn.onclick = () => exportZoomBy(1 / 1.18);
+  exportZoomResetBtn.onclick = resetExportView;
+  exportPreview.addEventListener('wheel', exportWheelZoom, { passive: false });
+  exportPreview.addEventListener('pointerdown', exportPointerDown);
+  exportPreview.addEventListener('pointerleave', hideExportBrushRing);
+  exportPreview.addEventListener('contextmenu', e => e.preventDefault());
 
   overlayCanvas.addEventListener('pointerdown', pointerDown);
   overlayCanvas.addEventListener('pointermove', pointerMove);
+  overlayCanvas.addEventListener('pointerleave', hideStageBrushRing);
   window.addEventListener('pointerup', pointerUp);
   overlayCanvas.addEventListener('contextmenu', e => e.preventDefault());
   stageWrap.addEventListener('wheel', wheelZoom, { passive: false });
@@ -143,12 +232,92 @@ function setMode(next) {
   eraserBtn.classList.toggle('active', mode === 'eraser');
   panToolBtn.classList.toggle('active', mode === 'pan');
   updateCursorMode();
+  refreshStageBrushRing();
 }
 
 function updateCursorMode() {
   const hand = mode === 'pan';
   stageWrap.classList.toggle('hand', hand);
   stageWrap.classList.toggle('tempHand', !hand && (spaceDown || modifierPanDown));
+}
+
+function pointerClientFromLast() {
+  return lastPointerClient ? { clientX: lastPointerClient.x, clientY: lastPointerClient.y } : null;
+}
+
+function exportPointerClientFromLast() {
+  return exportLastPointerClient ? { clientX: exportLastPointerClient.x, clientY: exportLastPointerClient.y } : null;
+}
+
+function shouldShowStageBrushRing() {
+  if (!imageData || !stageBrushRing) return false;
+  if (exportModal && !exportModal.classList.contains('hidden')) return false;
+  if (mode === 'pan' || isPanning || spaceDown || modifierPanDown) return false;
+  return mode === 'fg' || mode === 'bg' || mode === 'eraser';
+}
+
+function updateStageBrushRing(e) {
+  if (!shouldShowStageBrushRing()) return hideStageBrushRing();
+  if (e.altKey || e.ctrlKey || e.metaKey) return hideStageBrushRing();
+  const r = overlayCanvas.getBoundingClientRect();
+  const inside = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+  if (!inside) return hideStageBrushRing();
+  const scale = r.width / overlayCanvas.width;
+  const size = Math.max(1, Number(brush.value) * scale);
+  stageBrushRing.className = 'brushRing visible ' + mode;
+  stageBrushRing.style.width = `${size}px`;
+  stageBrushRing.style.height = `${size}px`;
+  stageBrushRing.style.left = `${e.clientX}px`;
+  stageBrushRing.style.top = `${e.clientY}px`;
+  stageWrap.classList.add('brushCursor');
+}
+
+function hideStageBrushRing() {
+  if (!stageBrushRing) return;
+  stageBrushRing.className = 'brushRing';
+  stageWrap.classList.remove('brushCursor');
+}
+
+function refreshStageBrushRing() {
+  const p = pointerClientFromLast();
+  if (p) updateStageBrushRing(p);
+  else hideStageBrushRing();
+}
+
+function shouldShowExportBrushRing() {
+  if (!exportBrushRing || exportModal.classList.contains('hidden')) return false;
+  if (exportBatchLayers || exportPanning || spaceDown) return false;
+  if (!exportPreviewCanvas.width || exportPreviewCanvas.classList.contains('hidden')) return false;
+  return true;
+}
+
+function updateExportBrushRing(e) {
+  if (!shouldShowExportBrushRing()) return hideExportBrushRing();
+  if (e.altKey || e.ctrlKey || e.metaKey) return hideExportBrushRing();
+  const r = exportPreview.getBoundingClientRect();
+  const inside = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+  if (!inside) return hideExportBrushRing();
+  const cr = exportPreviewCanvas.getBoundingClientRect();
+  const scale = cr.width / exportPreviewCanvas.width;
+  const size = Math.max(1, Number(exportBrushSizeEl.value) * 2 * scale);
+  exportBrushRing.className = `brushRing visible export-${exportBrushMode}`;
+  exportBrushRing.style.width = `${size}px`;
+  exportBrushRing.style.height = `${size}px`;
+  exportBrushRing.style.left = `${e.clientX}px`;
+  exportBrushRing.style.top = `${e.clientY}px`;
+  exportPreview.classList.add('brushCursor');
+}
+
+function hideExportBrushRing() {
+  if (!exportBrushRing) return;
+  exportBrushRing.className = 'brushRing';
+  exportPreview.classList.remove('brushCursor');
+}
+
+function refreshExportBrushRing() {
+  const p = exportPointerClientFromLast();
+  if (p) updateExportBrushRing(p);
+  else hideExportBrushRing();
 }
 
 async function loadRemote(url) {
@@ -225,9 +394,17 @@ function pointerDown(e) {
 
 function pointerMove(e) {
   lastPointerClient = { x: e.clientX, y: e.clientY };
-  if (isPanning) return movePan(e);
+  if (isPanning) {
+    movePan(e);
+    hideStageBrushRing();
+    return;
+  }
+  updateStageBrushRing(e);
   if (!drawing || !currentStroke) return;
-  const p = eventPoint(e);
+  let p = eventPoint(e);
+  if (isStraightLineModifier(e) && currentStroke.points.length) {
+    p = clampCanvasPoint(constrainToStraightLine(currentStroke.points[0], p));
+  }
   const dx = p.x - lastPoint.x, dy = p.y - lastPoint.y;
   const dist = Math.hypot(dx, dy);
   const steps = Math.max(1, Math.ceil(dist / 4));
@@ -251,11 +428,43 @@ function eventPoint(e) {
   };
 }
 
+function isStraightLineModifier(e) {
+  return !!(e && e.shiftKey);
+}
+
+function constrainToStraightLine(from, to) {
+  const dx = to.x - from.x;
+  const dy = to.y - from.y;
+  const dist = Math.hypot(dx, dy);
+  if (dist < 0.001) return { x: to.x, y: to.y };
+  const step = Math.PI / 4;
+  const snapped = Math.round(Math.atan2(dy, dx) / step) * step;
+  return {
+    x: from.x + Math.cos(snapped) * dist,
+    y: from.y + Math.sin(snapped) * dist
+  };
+}
+
+function clampCanvasPoint(p) {
+  return {
+    x: Math.max(0, Math.min(overlayCanvas.width - 1, p.x)),
+    y: Math.max(0, Math.min(overlayCanvas.height - 1, p.y))
+  };
+}
+
+function clampImagePoint(p) {
+  return {
+    x: Math.max(0, Math.min(imageCanvas.width - 1, p.x)),
+    y: Math.max(0, Math.min(imageCanvas.height - 1, p.y))
+  };
+}
+
 function startPan(e) {
   try { overlayCanvas.setPointerCapture(e.pointerId); } catch (_) {}
   isPanning = true;
   panStart = { x: e.clientX, y: e.clientY, panX, panY };
   stageWrap.classList.add('panning');
+  hideStageBrushRing();
 }
 function movePan(e) {
   if (!panStart) return;
@@ -301,12 +510,30 @@ function resetView() {
 function applyView() {
   stage.style.transform = `translate(-50%, -50%) translate(${panX}px, ${panY}px) scale(${zoom})`;
   zoomResetBtn.textContent = `${Math.round(zoom * 100)}%`;
+  refreshStageBrushRing();
 }
 
 function renderOverlay() {
-  octx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+  const w = overlayCanvas.width, h = overlayCanvas.height;
+  octx.clearRect(0, 0, w, h);
   if (mask && showMask.checked) drawMaskOverlay();
-  drawAllStrokes(octx);
+  if (strokes.length) {
+    renderMarkStrokesToLayer(w, h);
+    octx.drawImage(marksLayerCanvas, 0, 0);
+  }
+}
+
+function renderMarkStrokesToLayer(w, h) {
+  if (!marksLayerCanvas) {
+    marksLayerCanvas = document.createElement('canvas');
+    marksLayerCtx = marksLayerCanvas.getContext('2d', { willReadFrequently: true });
+  }
+  if (marksLayerCanvas.width !== w || marksLayerCanvas.height !== h) {
+    marksLayerCanvas.width = w;
+    marksLayerCanvas.height = h;
+  }
+  marksLayerCtx.clearRect(0, 0, w, h);
+  for (const stroke of strokes) drawStroke(stroke, marksLayerCtx);
 }
 
 function drawAllStrokes(targetCtx) {
@@ -453,7 +680,7 @@ function renderLayers() {
   layersEl.innerHTML = '';
   layersEl.classList.toggle('empty', layers.length === 0);
   if (!layers.length) {
-    layersEl.textContent = 'No layers yet. Segment an object, then save it as a layer.';
+    layersEl.textContent = 'No layers yet.';
     return;
   }
   for (const layer of layers) {
@@ -464,7 +691,7 @@ function renderLayers() {
     const title = document.createElement('strong'); title.textContent = layer.name;
     const size = document.createElement('span'); size.textContent = layer.box ? `${layer.box.w}×${layer.box.h} cropped layer` : `${imageCanvas.width}×${imageCanvas.height} mask`;
     const buttons = document.createElement('div'); buttons.className = 'layerButtons';
-    const dl = document.createElement('button'); dl.textContent = 'Download'; dl.onclick = () => downloadCanvas(makeCutoutCanvas(layer.mask), uniqueFilename(`magic-cut-${slug(layer.name)}`));
+    const dl = document.createElement('button'); dl.textContent = 'Download'; dl.onclick = () => requestExport(layer.mask, `magic-cut-${slug(layer.name)}`, null, 'download');
     const preview = document.createElement('button'); preview.textContent = 'Load'; preview.className = 'secondary'; preview.onclick = () => { mask = new Uint8Array(layer.mask); renderOverlay(); setButtonsForMask(true); setStatus(`${layer.name} loaded as current preview.`); };
     const large = document.createElement('button'); large.textContent = 'Large'; large.className = 'secondary'; large.onclick = () => openLargePreview(layer.mask, layer.name);
     const del = document.createElement('button'); del.textContent = 'Delete'; del.className = 'secondary'; del.onclick = () => { layers = layers.filter(x => x !== layer); renderLayers(); };
@@ -481,8 +708,530 @@ function clearLayers() {
   setStatus('Saved layers cleared.');
 }
 
+function getSidebarExportSettings() {
+  return {
+    edgeTighten: Math.max(0, Math.min(5, Number(edgeTightenEl ? edgeTightenEl.value : 0) || 0)),
+    shapeSmooth: Math.max(0, Math.min(5, Number(shapeSmoothEl ? shapeSmoothEl.value : 0) || 0)),
+    fringeCleanup: fringeCleanupEl ? fringeCleanupEl.checked : true,
+  };
+}
+
+function getExportModalSettings() {
+  return {
+    edgeTighten: Math.max(0, Math.min(5, Number(exportEdgeTightenEl.value) || 0)),
+    shapeSmooth: Math.max(0, Math.min(5, Number(exportShapeSmoothEl.value) || 0)),
+    fringeCleanup: exportFringeCleanupEl.checked,
+  };
+}
+
+function syncExportModalFromSidebar() {
+  const settings = getSidebarExportSettings();
+  exportEdgeTightenEl.value = settings.edgeTighten;
+  exportEdgeTightenValue.textContent = settings.edgeTighten;
+  exportShapeSmoothEl.value = settings.shapeSmooth;
+  exportShapeSmoothValue.textContent = settings.shapeSmooth;
+  exportFringeCleanupEl.checked = settings.fringeCleanup;
+}
+
+function syncSidebarFromExportModal() {
+  const settings = getExportModalSettings();
+  edgeTightenEl.value = settings.edgeTighten;
+  edgeTightenValue.textContent = settings.edgeTighten;
+  shapeSmoothEl.value = settings.shapeSmooth;
+  shapeSmoothValue.textContent = settings.shapeSmooth;
+  fringeCleanupEl.checked = settings.fringeCleanup;
+  updateCurrentPreview();
+}
+
+function shouldSkipExportModal() {
+  try { return localStorage.getItem(EXPORT_SKIP_KEY) === '1'; } catch (_) { return false; }
+}
+
+function setSkipExportModal(skip) {
+  try {
+    if (skip) localStorage.setItem(EXPORT_SKIP_KEY, '1');
+    else localStorage.removeItem(EXPORT_SKIP_KEY);
+  } catch (_) {}
+}
+
+function requestExport(maskToUse, filenamePrefix, batchLayers = null, intent = 'download') {
+  if (batchLayers && !batchLayers.length) return;
+  if (!batchLayers && !maskToUse) return;
+  exportIntent = intent;
+  exportFilenamePrefix = filenamePrefix;
+  exportBatchLayers = batchLayers;
+  exportModalMask = batchLayers ? batchLayers[0].mask : maskToUse;
+  if (shouldSkipExportModal()) {
+    performExport(getSidebarExportSettings());
+    return;
+  }
+  openExportModal();
+}
+
+function openExportModal() {
+  syncExportModalFromSidebar();
+  exportSkipNextEl.checked = false;
+  exportSourceMask = exportModalMask ? new Uint8Array(exportModalMask) : null;
+  exportWorkMask = null;
+  exportPreviewBox = null;
+  exportBrushEdited = false;
+  exportBrushMode = 'smooth';
+  setExportBrushMode('smooth');
+  exportBrushSection.classList.toggle('hidden', !!exportBatchLayers);
+  exportTitle.textContent = exportBatchLayers
+    ? `Smooth borders before downloading ${exportBatchLayers.length} layers`
+    : (exportIntent === 'copy' ? 'Smooth borders before copy' : 'Smooth borders before export');
+  exportConfirmBtn.textContent = exportBatchLayers
+    ? `Download ${exportBatchLayers.length} PNGs`
+    : (exportIntent === 'copy' ? 'Copy PNG' : 'Download PNG');
+  exportModal.classList.remove('hidden');
+  document.body.classList.add('modalOpen');
+  hideStageBrushRing();
+  rebuildExportWorkMask();
+  renderExportPreviewInteractive();
+  requestAnimationFrame(resetExportView);
+}
+
+function closeExportModal() {
+  exportModal.classList.add('hidden');
+  if (previewModal.classList.contains('hidden')) document.body.classList.remove('modalOpen');
+  exportModalMask = null;
+  exportBatchLayers = null;
+  exportSourceMask = null;
+  exportWorkMask = null;
+  exportBaseFloatMask = null;
+  exportPreviewBox = null;
+  exportBrushDrawing = false;
+  exportLastBrushPoint = null;
+  exportPanning = false;
+  exportPanStart = null;
+  exportZoom = 1;
+  exportPanX = 0;
+  exportPanY = 0;
+  exportPreview.classList.remove('panning', 'tempHand');
+  exportPreviewCanvas.classList.add('hidden');
+  exportPreviewPlaceholder.classList.remove('hidden');
+  exportPreviewPlaceholder.textContent = 'Preview will appear here.';
+  exportPreview.classList.add('muted');
+  resetExportHistory();
+  hideExportBrushRing();
+}
+
+function resetExportHistory() {
+  exportUndoStack = [];
+  exportRedoStack = [];
+  updateExportHistoryButtons();
+}
+
+function cloneExportWorkMask() {
+  return exportWorkMask ? new Float32Array(exportWorkMask) : null;
+}
+
+function updateExportHistoryButtons() {
+  if (!exportUndoBtn || !exportRedoBtn) return;
+  exportUndoBtn.disabled = exportUndoStack.length === 0 || !!exportBatchLayers;
+  exportRedoBtn.disabled = exportRedoStack.length === 0 || !!exportBatchLayers;
+}
+
+function pushExportUndoBeforeStroke() {
+  if (!exportWorkMask || exportBatchLayers) return;
+  exportUndoStack.push(cloneExportWorkMask());
+  if (exportUndoStack.length > EXPORT_UNDO_MAX) exportUndoStack.shift();
+  exportRedoStack = [];
+  updateExportHistoryButtons();
+}
+
+function exportUndoBrush() {
+  if (!exportUndoStack.length || !exportWorkMask || exportBatchLayers) return;
+  exportRedoStack.push(cloneExportWorkMask());
+  exportWorkMask = exportUndoStack.pop();
+  exportBrushEdited = exportUndoStack.length > 0;
+  updateExportHistoryButtons();
+  renderExportPreviewInteractive();
+}
+
+function exportRedoBrush() {
+  if (!exportRedoStack.length || !exportWorkMask || exportBatchLayers) return;
+  exportUndoStack.push(cloneExportWorkMask());
+  exportWorkMask = exportRedoStack.pop();
+  exportBrushEdited = true;
+  updateExportHistoryButtons();
+  renderExportPreviewInteractive();
+}
+
+function resetExportView() {
+  if (!exportPreviewCanvas.width || exportPreviewCanvas.classList.contains('hidden')) return;
+  const fit = Math.min(
+    (exportPreview.clientWidth - 80) / exportPreviewCanvas.width,
+    (exportPreview.clientHeight - 80) / exportPreviewCanvas.height,
+    1
+  );
+  exportZoom = clamp(fit || 1, 0.05, 20);
+  exportPanX = 0;
+  exportPanY = 0;
+  applyExportView();
+}
+
+function applyExportView() {
+  if (!exportPreviewCanvas || exportPreviewCanvas.classList.contains('hidden')) return;
+  exportPreviewCanvas.style.transform = `translate(-50%, -50%) translate(${exportPanX}px, ${exportPanY}px) scale(${exportZoom})`;
+  exportZoomResetBtn.textContent = `${Math.round(exportZoom * 100)}%`;
+  refreshExportBrushRing();
+}
+
+function exportZoomBy(factor) {
+  const r = exportPreview.getBoundingClientRect();
+  const p = exportLastPointerClient || { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  exportZoomAt(factor, p.x, p.y);
+}
+
+function exportZoomAt(factor, clientX, clientY) {
+  if (!exportPreviewCanvas.width || exportPreviewCanvas.classList.contains('hidden')) return;
+  const r = exportPreview.getBoundingClientRect();
+  const cx = clientX - (r.left + r.width / 2);
+  const cy = clientY - (r.top + r.height / 2);
+  const before = exportZoom;
+  const worldX = (cx - exportPanX) / before;
+  const worldY = (cy - exportPanY) / before;
+  exportZoom = clamp(exportZoom * factor, 0.05, 20);
+  exportPanX = cx - worldX * exportZoom;
+  exportPanY = cy - worldY * exportZoom;
+  applyExportView();
+}
+
+function exportWheelZoom(e) {
+  if (!exportPreviewCanvas.width || exportPreviewCanvas.classList.contains('hidden')) return;
+  e.preventDefault();
+  const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+  exportZoomAt(factor, e.clientX, e.clientY);
+}
+
+function startExportPan(e) {
+  e.preventDefault();
+  try { exportPreview.setPointerCapture(e.pointerId); } catch (_) {}
+  exportPanning = true;
+  exportPanStart = { x: e.clientX, y: e.clientY, panX: exportPanX, panY: exportPanY };
+  exportPreview.classList.add('panning');
+  hideExportBrushRing();
+}
+
+function moveExportPan(e) {
+  if (!exportPanStart) return;
+  exportPanX = exportPanStart.panX + (e.clientX - exportPanStart.x);
+  exportPanY = exportPanStart.panY + (e.clientY - exportPanStart.y);
+  applyExportView();
+}
+
+function stopExportPan() {
+  exportPanning = false;
+  exportPanStart = null;
+  exportPreview.classList.remove('panning');
+}
+
+function exportPointerDown(e) {
+  if (!exportPreviewCanvas.width || exportPreviewCanvas.classList.contains('hidden')) return;
+  exportLastPointerClient = { x: e.clientX, y: e.clientY };
+  const usePan = e.button === 1 || e.button === 2 || spaceDown || e.altKey || e.ctrlKey || e.metaKey;
+  if (usePan) return startExportPan(e);
+  if (e.button !== 0 || exportBatchLayers || !exportWorkMask) return;
+  exportBrushDrawing = true;
+  try { exportPreview.setPointerCapture(e.pointerId); } catch (_) {}
+  const p = exportBrushPoint(e);
+  if (!p) return;
+  pushExportUndoBeforeStroke();
+  exportBrushStartPoint = { x: p.x, y: p.y };
+  exportLastBrushPoint = p;
+  applyExportBrush(p.x, p.y);
+  exportBrushEdited = true;
+  renderExportPreviewInteractive();
+}
+
+function exportPointerMove(e) {
+  if (exportModal.classList.contains('hidden')) return;
+  exportLastPointerClient = { x: e.clientX, y: e.clientY };
+  if (exportPanning) {
+    moveExportPan(e);
+    hideExportBrushRing();
+    return;
+  }
+  updateExportBrushRing(e);
+  if (!exportBrushDrawing || !exportWorkMask || !exportLastBrushPoint) return;
+  let p = exportBrushPoint(e);
+  if (!p) return;
+  if (isStraightLineModifier(e) && exportBrushStartPoint) {
+    p = clampImagePoint(constrainToStraightLine(exportBrushStartPoint, p));
+  }
+  const dx = p.x - exportLastBrushPoint.x;
+  const dy = p.y - exportLastBrushPoint.y;
+  const dist = Math.hypot(dx, dy);
+  const steps = Math.max(1, Math.ceil(dist / 3));
+  for (let i = 1; i <= steps; i++) {
+    applyExportBrush(
+      exportLastBrushPoint.x + dx * i / steps,
+      exportLastBrushPoint.y + dy * i / steps
+    );
+  }
+  exportLastBrushPoint = p;
+  renderExportPreviewInteractive();
+}
+
+function exportPointerUp() {
+  if (exportPanning) stopExportPan();
+  if (!exportBrushDrawing) return;
+  exportBrushDrawing = false;
+  exportLastBrushPoint = null;
+  exportBrushStartPoint = null;
+}
+
+function setExportBrushMode(next) {
+  exportBrushMode = next;
+  exportBrushSmoothBtn.classList.toggle('active', next === 'smooth');
+  exportBrushShrinkBtn.classList.toggle('active', next === 'shrink');
+  exportBrushExpandBtn.classList.toggle('active', next === 'expand');
+  exportBrushEraseBtn.classList.toggle('active', next === 'erase');
+  refreshExportBrushRing();
+}
+
+function rebuildExportWorkMask() {
+  if (!exportSourceMask) {
+    exportWorkMask = null;
+    exportBaseFloatMask = null;
+    exportPreviewBox = null;
+    return;
+  }
+  const settings = getExportModalSettings();
+  const binary = makeExportMask(exportSourceMask, settings);
+  exportWorkMask = new Float32Array(binary.length);
+  for (let i = 0; i < binary.length; i++) exportWorkMask[i] = binary[i];
+  const passes = Math.max(0, Math.min(4, settings.shapeSmooth || 0));
+  for (let p = 0; p < passes; p++) exportWorkMask = boxBlurFloat(exportWorkMask, imageCanvas.width, imageCanvas.height);
+  for (let i = 0; i < exportWorkMask.length; i++) {
+    if (binary[i]) exportWorkMask[i] = Math.max(exportWorkMask[i], 0.84);
+    else exportWorkMask[i] = Math.min(exportWorkMask[i], 0.16);
+  }
+  exportBaseFloatMask = new Float32Array(exportWorkMask);
+  exportPreviewBox = getMaskBoundsFromAlpha(exportWorkMask);
+  exportBrushEdited = false;
+  resetExportHistory();
+}
+
+function getMaskBoundsFromAlpha(alphaMask, threshold = 0.5) {
+  if (!alphaMask) return null;
+  const w = imageCanvas.width, h = imageCanvas.height;
+  let minX = w, minY = h, maxX = -1, maxY = -1;
+  for (let y = 0, i = 0; y < h; y++) {
+    for (let x = 0; x < w; x++, i++) {
+      if (alphaMask[i] < threshold) continue;
+      if (x < minX) minX = x;
+      if (y < minY) minY = y;
+      if (x > maxX) maxX = x;
+      if (y > maxY) maxY = y;
+    }
+  }
+  if (maxX < minX || maxY < minY) return null;
+  const pad = 8;
+  minX = Math.max(0, minX - pad);
+  minY = Math.max(0, minY - pad);
+  maxX = Math.min(w - 1, maxX + pad);
+  maxY = Math.min(h - 1, maxY + pad);
+  return { x: minX, y: minY, w: maxX - minX + 1, h: maxY - minY + 1 };
+}
+
+function renderExportPreviewInteractive() {
+  if (!exportSourceMask) return;
+  const settings = getExportModalSettings();
+  const canvas = exportBatchLayers
+    ? makeCutoutCanvas(exportSourceMask, null, true, settings)
+    : makeCutoutCanvas(exportSourceMask, null, true, settings, exportWorkMask);
+  if (!canvas) {
+    exportPreview.classList.add('muted');
+    exportPreviewPlaceholder.classList.remove('hidden');
+    exportPreviewPlaceholder.textContent = 'Nothing to export yet.';
+    exportPreviewCanvas.classList.add('hidden');
+    return;
+  }
+  exportPreview.classList.remove('muted');
+  exportPreviewPlaceholder.classList.add('hidden');
+  exportPreviewCanvas.classList.remove('hidden');
+  exportPreviewCanvas.width = canvas.width;
+  exportPreviewCanvas.height = canvas.height;
+  const pctx = exportPreviewCanvas.getContext('2d');
+  pctx.clearRect(0, 0, canvas.width, canvas.height);
+  pctx.drawImage(canvas, 0, 0);
+  if (!exportBatchLayers) exportPreviewBox = getMaskBoundsFromAlpha(exportWorkMask);
+  applyExportView();
+}
+
+function exportBrushPoint(e) {
+  const r = exportPreview.getBoundingClientRect();
+  if (!exportPreviewBox || !exportPreviewCanvas.width) return null;
+  const cx = r.left + r.width / 2;
+  const cy = r.top + r.height / 2;
+  const w = exportPreviewCanvas.width;
+  const h = exportPreviewCanvas.height;
+  const localX = (e.clientX - cx - exportPanX + w / 2) / exportZoom;
+  const localY = (e.clientY - cy - exportPanY + h / 2) / exportZoom;
+  if (localX < 0 || localY < 0 || localX >= w || localY >= h) return null;
+  return {
+    x: exportPreviewBox.x + localX,
+    y: exportPreviewBox.y + localY
+  };
+}
+
+function applyExportBrush(cx, cy) {
+  const w = imageCanvas.width, h = imageCanvas.height;
+  const radius = Number(exportBrushSizeEl.value) || 28;
+  const strength = (Number(exportBrushStrengthEl.value) || 70) / 100;
+  if (exportBrushMode === 'smooth') applyExportSmoothBrush(cx, cy, radius, strength, w, h);
+  else if (exportBrushMode === 'shrink') applyExportMorphBrush(cx, cy, radius, strength, w, h, 'shrink');
+  else if (exportBrushMode === 'expand') applyExportMorphBrush(cx, cy, radius, strength, w, h, 'expand');
+  else applyExportEraseBrush(cx, cy, radius, strength, w, h);
+}
+
+function applyExportEraseBrush(cx, cy, radius, strength, w, h) {
+  if (!exportBaseFloatMask) return;
+  const ir = Math.ceil(radius);
+  for (let dy = -ir; dy <= ir; dy++) {
+    for (let dx = -ir; dx <= ir; dx++) {
+      const dist = Math.hypot(dx, dy);
+      if (dist > radius) continue;
+      const x = Math.round(cx) + dx, y = Math.round(cy) + dy;
+      if (x < 0 || x >= w || y < 0 || y >= h) continue;
+      const i = y * w + x;
+      const t = strength * (1 - dist / radius);
+      exportWorkMask[i] = clamp(exportWorkMask[i] * (1 - t) + exportBaseFloatMask[i] * t, 0, 1);
+    }
+  }
+}
+
+function isNearAlphaBoundary(alphaMask, w, h, x, y, range) {
+  const i = y * w + x;
+  const v = alphaMask[i];
+  for (let dy = -range; dy <= range; dy++) {
+    for (let dx = -range; dx <= range; dx++) {
+      if (!dx && !dy) continue;
+      const xx = x + dx, yy = y + dy;
+      if (xx < 0 || xx >= w || yy < 0 || yy >= h) return true;
+      const nv = alphaMask[yy * w + xx];
+      if ((v >= 0.5) !== (nv >= 0.5)) return true;
+      if (Math.abs(v - nv) > 0.22) return true;
+    }
+  }
+  return false;
+}
+
+function applyExportSmoothBrush(cx, cy, radius, strength, w, h) {
+  const ir = Math.ceil(radius);
+  const blurR = 2;
+  for (let dy = -ir; dy <= ir; dy++) {
+    for (let dx = -ir; dx <= ir; dx++) {
+      const dist = Math.hypot(dx, dy);
+      if (dist > radius) continue;
+      const x = Math.round(cx) + dx, y = Math.round(cy) + dy;
+      if (x < 0 || x >= w || y < 0 || y >= h) continue;
+      const i = y * w + x;
+      const val = exportWorkMask[i];
+      if (!isNearAlphaBoundary(exportWorkMask, w, h, x, y, 3) && val > 0.92) continue;
+      if (!isNearAlphaBoundary(exportWorkMask, w, h, x, y, 3) && val < 0.08) continue;
+      let sum = 0, count = 0;
+      for (let by = -blurR; by <= blurR; by++) {
+        for (let bx = -blurR; bx <= blurR; bx++) {
+          const xx = x + bx, yy = y + by;
+          if (xx < 0 || xx >= w || yy < 0 || yy >= h) continue;
+          sum += exportWorkMask[yy * w + xx];
+          count++;
+        }
+      }
+      const blurred = sum / count;
+      const t = strength * (1 - dist / radius);
+      exportWorkMask[i] = clamp(exportWorkMask[i] * (1 - t) + blurred * t, 0, 1);
+    }
+  }
+}
+
+function applyExportMorphBrush(cx, cy, radius, strength, w, h, mode) {
+  const ir = Math.ceil(radius);
+  const next = exportWorkMask.slice();
+  for (let dy = -ir; dy <= ir; dy++) {
+    for (let dx = -ir; dx <= ir; dx++) {
+      const dist = Math.hypot(dx, dy);
+      if (dist > radius) continue;
+      const x = Math.round(cx) + dx, y = Math.round(cy) + dy;
+      if (x < 0 || x >= w || y < 0 || y >= h) continue;
+      if (!isNearAlphaBoundary(exportWorkMask, w, h, x, y, 4)) continue;
+      let best = mode === 'expand' ? 0 : 1;
+      for (let by = -1; by <= 1; by++) {
+        for (let bx = -1; bx <= 1; bx++) {
+          const xx = x + bx, yy = y + by;
+          if (xx < 0 || xx >= w || yy < 0 || yy >= h) continue;
+          const v = exportWorkMask[yy * w + xx];
+          best = mode === 'expand' ? Math.max(best, v) : Math.min(best, v);
+        }
+      }
+      const t = strength * (1 - dist / radius);
+      const i = y * w + x;
+      next[i] = clamp(exportWorkMask[i] * (1 - t) + best * t, 0, 1);
+    }
+  }
+  exportWorkMask = next;
+}
+
+function updateExportPreview() {
+  renderExportPreviewInteractive();
+}
+
+function confirmExport() {
+  const settings = getExportModalSettings();
+  setSkipExportModal(exportSkipNextEl.checked);
+  syncSidebarFromExportModal();
+  performExport(settings);
+  closeExportModal();
+}
+
+function performExport(settings) {
+  const floatMask = (!exportBatchLayers && exportWorkMask) ? exportWorkMask : null;
+  if (exportBatchLayers && exportBatchLayers.length) {
+    const batch = exportBatchLayers.slice();
+    exportBatchLayers = null;
+    exportModalMask = null;
+    exportSourceMask = null;
+    exportWorkMask = null;
+    batch.forEach((layer, i) => {
+      setTimeout(() => downloadCanvas(
+        makeCutoutCanvas(layer.mask, null, false, settings),
+        uniqueFilename(`magic-cut-${slug(layer.name)}`)
+      ), i * 250);
+    });
+    setStatus(`Downloading ${batch.length} layers with your border settings.`);
+    return;
+  }
+  const maskToUse = exportSourceMask || exportModalMask;
+  const prefix = exportFilenamePrefix;
+  const intent = exportIntent;
+  exportModalMask = null;
+  exportBatchLayers = null;
+  exportSourceMask = null;
+  exportWorkMask = null;
+  const out = makeCutoutCanvas(maskToUse, null, false, settings, floatMask);
+  if (!out) return setStatus('Nothing to export.');
+  if (intent === 'copy') copyExportCanvas(out);
+  else downloadCanvas(out, uniqueFilename(prefix));
+}
+
+async function copyExportCanvas(out) {
+  if (!out || !navigator.clipboard || !window.ClipboardItem) return setStatus('Clipboard image copy is not supported in this browser. Use Download instead.');
+  out.toBlob(async blob => {
+    try {
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      setStatus('Transparent PNG copied to clipboard.');
+    } catch (_) {
+      setStatus('Could not copy PNG. Use Download instead.');
+    }
+  }, 'image/png');
+}
+
 function downloadAllLayers() {
-  layers.forEach((layer, i) => setTimeout(() => downloadCanvas(makeCutoutCanvas(layer.mask), uniqueFilename(`magic-cut-${slug(layer.name)}`)), i * 250));
+  requestExport(null, 'magic-cut-layer', layers.slice(), 'download');
 }
 
 function countOnes(arr) { let n = 0; for (const v of arr) n += v; return n; }
@@ -675,8 +1424,9 @@ function smoothMaskContour(src, w, h, amount) {
   return out;
 }
 
-function makeAlphaMask(cleanMask) {
-  const smoothAmount = Math.max(0, Number(shapeSmoothEl ? shapeSmoothEl.value : 0) || 0);
+function makeAlphaMask(cleanMask, exportSettings = null) {
+  const settings = exportSettings || getSidebarExportSettings();
+  const smoothAmount = Math.max(0, settings.shapeSmooth || 0);
   const out = new Float32Array(cleanMask.length);
   for (let i = 0; i < cleanMask.length; i++) out[i] = cleanMask[i];
   if (!smoothAmount) return out;
@@ -748,26 +1498,39 @@ function makeMaskedFullCanvas(maskToUse, cleanMask = null, alphaMask = null) {
   const baseW = imageCanvas.width, baseH = imageCanvas.height;
   const maskForPixels = cleanMask || maskToUse;
   const alphaForPixels = alphaMask;
+  const useFloatAlpha = alphaForPixels instanceof Float32Array;
   const tmp = document.createElement('canvas');
   tmp.width = baseW; tmp.height = baseH;
   const tmpCtx = tmp.getContext('2d');
   const src = ctx.getImageData(0, 0, baseW, baseH);
   for (let i = 0, j = 0; i < maskForPixels.length; i++, j += 4) {
-    if (!maskForPixels[i]) {
+    const alpha = useFloatAlpha
+      ? alphaForPixels[i]
+      : (alphaForPixels ? alphaForPixels[i] : (maskForPixels[i] ? 1 : 0));
+    if (alpha <= 0) {
       src.data[j] = 0; src.data[j+1] = 0; src.data[j+2] = 0; src.data[j+3] = 0;
-    } else if (alphaForPixels) {
-      src.data[j+3] = Math.max(0, Math.min(255, Math.round(alphaForPixels[i] * 255)));
+    } else {
+      src.data[j+3] = Math.max(0, Math.min(255, Math.round(alpha * 255)));
     }
   }
   tmpCtx.putImageData(src, 0, 0);
   return tmp;
 }
 
-function makeCutoutCanvas(maskToUse, scaleOverride = null, preview = false) {
+function makeCutoutCanvas(maskToUse, scaleOverride = null, preview = false, exportSettings = null, floatMaskOverride = null) {
   if (!maskToUse) return null;
-  const cleanMask = makeExportMask(maskToUse);
-  const alphaMask = makeAlphaMask(cleanMask);
-  const box = getMaskBounds(cleanMask);
+  const settings = exportSettings || getSidebarExportSettings();
+  let cleanMask;
+  let alphaMask;
+  if (floatMaskOverride) {
+    alphaMask = floatMaskOverride;
+    cleanMask = new Uint8Array(floatMaskOverride.length);
+    for (let i = 0; i < cleanMask.length; i++) cleanMask[i] = floatMaskOverride[i] >= 0.5 ? 1 : 0;
+  } else {
+    cleanMask = makeExportMask(maskToUse, settings);
+    alphaMask = makeAlphaMask(cleanMask, settings);
+  }
+  const box = floatMaskOverride ? getMaskBoundsFromAlpha(floatMaskOverride) : getMaskBounds(cleanMask);
   if (!box) return null;
   const exportScale = preview ? 1 : Number(scaleOverride || exportScaleEl.value || 1);
   const full = makeMaskedFullCanvas(maskToUse, cleanMask, alphaMask);
@@ -781,12 +1544,13 @@ function makeCutoutCanvas(maskToUse, scaleOverride = null, preview = false) {
   return out;
 }
 
-function makeExportMask(maskToUse) {
+function makeExportMask(maskToUse, exportSettings = null) {
+  const settings = exportSettings || getSidebarExportSettings();
   let out = new Uint8Array(maskToUse);
   const w = imageCanvas.width, h = imageCanvas.height;
-  const tighten = Math.max(0, Math.min(5, Number(edgeTightenEl ? edgeTightenEl.value : 0) || 0));
+  const tighten = Math.max(0, Math.min(5, settings.edgeTighten || 0));
   for (let i = 0; i < tighten; i++) out = erode(out, w, h);
-  if (fringeCleanupEl && fringeCleanupEl.checked) out = removeBackgroundFringe(out, w, h);
+  if (settings.fringeCleanup) out = removeBackgroundFringe(out, w, h);
   return out;
 }
 
@@ -833,23 +1597,52 @@ function uniqueFilename(prefix) {
   return `${prefix}-${stamp}-${String(downloadSerial++).padStart(3,'0')}.png`;
 }
 
-async function copyPng() {
-  const out = makeCutoutCanvas(mask);
-  if (!out || !navigator.clipboard || !window.ClipboardItem) return setStatus('Clipboard image copy is not supported in this browser. Use Download instead.');
-  out.toBlob(async blob => {
-    try {
-      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
-      setStatus('Transparent PNG copied to clipboard.');
-    } catch (err) {
-      setStatus('Could not copy PNG. Use Download instead.');
-    }
-  }, 'image/png');
-}
-
 function keyDown(e) {
-  if (e.target && ['INPUT','SELECT','TEXTAREA'].includes(e.target.tagName)) return;
-  if (e.code === 'Space') { spaceDown = true; updateCursorMode(); e.preventDefault(); return; }
-  if (e.key === 'Alt' || e.key === 'Control' || e.key === 'Meta') { modifierPanDown = true; updateCursorMode(); }
+  const inInput = e.target && ['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName);
+
+  if (!exportModal.classList.contains('hidden')) {
+    if (inInput) {
+      if (e.key === 'Escape') closeExportModal();
+      return;
+    }
+    if (e.code === 'Space') { spaceDown = true; exportPreview.classList.add('tempHand'); hideExportBrushRing(); e.preventDefault(); return; }
+    if (e.key === 'Escape') { closeExportModal(); return; }
+    if (e.key === 'Enter') { e.preventDefault(); confirmExport(); return; }
+    if (e.key === '+' || e.key === '=') { exportZoomBy(1.18); return; }
+    if (e.key === '-' || e.key === '_') { exportZoomBy(1 / 1.18); return; }
+    if (e.key === '0') { resetExportView(); return; }
+    if (e.key === 'ArrowLeft') { exportPanX += 40; applyExportView(); return; }
+    if (e.key === 'ArrowRight') { exportPanX -= 40; applyExportView(); return; }
+    if (e.key === 'ArrowUp') { exportPanY += 40; applyExportView(); return; }
+    if (e.key === 'ArrowDown') { exportPanY -= 40; applyExportView(); return; }
+    if (e.key === '[') {
+      exportBrushSizeEl.value = clamp(Number(exportBrushSizeEl.value) - 4, Number(exportBrushSizeEl.min), Number(exportBrushSizeEl.max));
+      exportBrushSizeValue.textContent = exportBrushSizeEl.value;
+      refreshExportBrushRing();
+      return;
+    }
+    if (e.key === ']') {
+      exportBrushSizeEl.value = clamp(Number(exportBrushSizeEl.value) + 4, Number(exportBrushSizeEl.min), Number(exportBrushSizeEl.max));
+      exportBrushSizeValue.textContent = exportBrushSizeEl.value;
+      refreshExportBrushRing();
+      return;
+    }
+    if (e.key.toLowerCase() === 'e') { setExportBrushMode('erase'); return; }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && e.shiftKey) { e.preventDefault(); exportRedoBrush(); return; }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); exportUndoBrush(); return; }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') { e.preventDefault(); exportRedoBrush(); return; }
+    return;
+  }
+
+  if (inInput) return;
+  if (e.code === 'Space') {
+    spaceDown = true;
+    updateCursorMode();
+    hideStageBrushRing();
+    e.preventDefault();
+    return;
+  }
+  if (e.key === 'Alt' || e.key === 'Control' || e.key === 'Meta') { modifierPanDown = true; updateCursorMode(); refreshStageBrushRing(); }
   if (!previewModal.classList.contains('hidden')) {
     if (e.key === 'Escape') { closeLargePreview(); return; }
     if (e.key === '0') { resetModalView(); return; }
@@ -867,7 +1660,7 @@ function keyDown(e) {
   else if (e.key === 'Enter') { e.preventDefault(); segment(); }
   else if (e.key.toLowerCase() === 'p') { if (!openPreviewBtn.disabled) openLargePreview(mask, 'Current segmentation preview'); }
   else if (e.key.toLowerCase() === 's') { if (!saveLayerBtn.disabled) saveCurrentLayer(); }
-  else if (e.key.toLowerCase() === 'd') { if (!downloadBtn.disabled) downloadCanvas(makeCutoutCanvas(mask), uniqueFilename('magic-cut-current')); }
+  else if (e.key.toLowerCase() === 'd') { if (!downloadBtn.disabled) requestExport(mask, 'magic-cut-current', null, 'download'); }
   else if (e.key === '+' || e.key === '=') zoomBy(1.18);
   else if (e.key === '-' || e.key === '_') zoomBy(1/1.18);
   else if (e.key === '0') resetView();
@@ -877,9 +1670,16 @@ function keyDown(e) {
   else if (e.key === 'ArrowDown') { panY -= 40; applyView(); }
 }
 function keyUp(e) {
+  if (!exportModal.classList.contains('hidden') && e.code === 'Space') {
+    spaceDown = false;
+    exportPreview.classList.remove('tempHand');
+    refreshExportBrushRing();
+    return;
+  }
   if (e.code === 'Space') spaceDown = false;
   if (e.key === 'Alt' || e.key === 'Control' || e.key === 'Meta') modifierPanDown = false;
   updateCursorMode();
+  refreshStageBrushRing();
 }
 
 function openLargePreview(maskToShow, title = 'Large preview') {
@@ -949,6 +1749,6 @@ function modalWheelZoom(e) {
   applyModalView();
 }
 
-function setBrush(v) { brush.value = clamp(v, Number(brush.min), Number(brush.max)); brushValue.textContent = brush.value; }
+function setBrush(v) { brush.value = clamp(v, Number(brush.min), Number(brush.max)); brushValue.textContent = brush.value; refreshStageBrushRing(); }
 function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
 function slug(s) { return String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'layer'; }
