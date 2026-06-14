@@ -692,10 +692,11 @@ function renderLayers() {
     const size = document.createElement('span'); size.textContent = layer.box ? `${layer.box.w}×${layer.box.h} cropped layer` : `${imageCanvas.width}×${imageCanvas.height} mask`;
     const buttons = document.createElement('div'); buttons.className = 'layerButtons';
     const dl = document.createElement('button'); dl.textContent = 'Download'; dl.onclick = () => requestExport(layer.mask, `magic-cut-${slug(layer.name)}`, null, 'download');
-    const preview = document.createElement('button'); preview.textContent = 'Load'; preview.className = 'secondary'; preview.onclick = () => { mask = new Uint8Array(layer.mask); renderOverlay(); setButtonsForMask(true); setStatus(`${layer.name} loaded as current preview.`); };
+    // const preview = document.createElement('button'); preview.textContent = 'Load'; preview.className = 'secondary'; preview.onclick = () => { mask = new Uint8Array(layer.mask); renderOverlay(); setButtonsForMask(true); setStatus(`${layer.name} loaded as current preview.`); };
     const large = document.createElement('button'); large.textContent = 'Large'; large.className = 'secondary'; large.onclick = () => openLargePreview(layer.mask, layer.name);
     const del = document.createElement('button'); del.textContent = 'Delete'; del.className = 'secondary'; del.onclick = () => { layers = layers.filter(x => x !== layer); renderLayers(); };
-    buttons.append(dl, preview, large, del);
+    // buttons.append(dl, preview, large, del);
+    buttons.append(dl, large, del);
     meta.append(title, size, buttons);
     item.append(thumb, meta);
     layersEl.appendChild(item);
